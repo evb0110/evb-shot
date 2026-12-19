@@ -2,6 +2,15 @@ import AppKit
 
 enum EditorTool: String, CaseIterable {
     case select = "Select", rectangle = "Rectangle", arrow = "Arrow", text = "Text", crop = "Crop"
+    var shortcut: String {
+        switch self {
+        case .select: return "v"
+        case .rectangle: return "r"
+        case .arrow: return "a"
+        case .text: return "t"
+        case .crop: return "c"
+        }
+    }
     var symbol: String { switch self { case .select: return "cursorarrow"; case .rectangle: return "rectangle"; case .arrow: return "arrow.up.right"; case .text: return "textformat"; case .crop: return "crop" } }
 }
 
@@ -66,6 +75,7 @@ final class ImageCanvas: NSView, NSTextFieldDelegate {
     var selectedMark: ImageMark? { document.state.marks.first { $0.id == selected } }
     func setTool(_ tool: EditorTool) {
         commitText(); self.tool = tool
+        window?.invalidateCursorRects(for: self)
         pendingCrop = tool == .crop ? document.state.crop : nil
         selected = nil; needsDisplay = true; onInteraction?()
         window?.makeFirstResponder(self)
@@ -111,7 +121,7 @@ final class ImageCanvas: NSView, NSTextFieldDelegate {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        (tool == .crop ? NSColor.darkGray : NSColor.controlBackgroundColor).setFill(); dirtyRect.fill()
+        (tool == .crop ? NSColor.darkGray : NSColor.underPageBackgroundColor).setFill(); dirtyRect.fill()
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         NSColor.white.setFill(); displayRect.fill()
         context.saveGState(); context.clip(to: displayRect)
@@ -181,14 +191,13 @@ final class ImageCanvas: NSView, NSTextFieldDelegate {
         let rect = rectInView(crop)
         let mask = NSBezierPath(rect: displayRect); mask.appendRect(rect); mask.windingRule = .evenOdd
         NSColor.black.withAlphaComponent(0.5).setFill(); mask.fill()
-        NSColor.white.withAlphaComponent(0.7).setStroke()
-        for n in 1...2 {
-            let path = NSBezierPath()
-            let x = rect.minX + rect.width * CGFloat(n) / 3, y = rect.minY + rect.height * CGFloat(n) / 3
-            path.move(to: CGPoint(x: x,y: rect.minY)); path.line(to: CGPoint(x: x,y: rect.maxY))
-            path.move(to: CGPoint(x: rect.minX,y: y)); path.line(to: CGPoint(x: rect.maxX,y: y)); path.stroke()
-        }
+        ShotUI.drawThirds(in: rect)
+        NSColor.white.setStroke()
         NSBezierPath(rect: rect).stroke(); handles(crop).forEach { drawHandle($0) }
+    }
+    override func resetCursorRects() {
+        let cursor: NSCursor = tool == .text ? .iBeam : tool == .select ? .arrow : .crosshair
+        addCursorRect(visibleRect.intersection(displayRect), cursor: cursor)
     }
     override func mouseDown(with event: NSEvent) { beginGesture(at: convert(event.locationInWindow, from: nil), clickCount: event.clickCount) }
     override func mouseDragged(with event: NSEvent) { continueGesture(at: convert(event.locationInWindow, from: nil)) }

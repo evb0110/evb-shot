@@ -23,7 +23,7 @@ final class RecordingController: NSWindowController, NSWindowDelegate {
     private let corner = NSPopUpButton()
     private let audioOnly = NSButton(checkboxWithTitle:"Audio only",target:nil,action:nil)
     private let status = NSTextField(wrappingLabelWithString:"Audio and camera are off.")
-    private let startButton = NSButton(title:"Start Recording",target:nil,action:nil)
+    private let startButton = PrimaryButton(title:"Start Recording",target:nil,action:nil)
     private let cancelButton = NSButton(title:"Cancel",target:nil,action:nil)
     private let cameraRow = NSStackView()
     private let recoveryRow = NSStackView()
@@ -34,6 +34,7 @@ final class RecordingController: NSWindowController, NSWindowDelegate {
     private let presentation: RecordingOverlay.Presentation
     private var blockedPermission: RecordingPermission?
     private(set) var preparationTask: Task<Void,Never>?
+    private var videoRows: [NSView] = []
     private var configurationViews:[NSControl] = []
     private var cameraDevices:[AVCaptureDevice] = []
     private var session:RecordingSession?
@@ -70,10 +71,8 @@ final class RecordingController: NSWindowController, NSWindowDelegate {
         super.init(window:panel); panel.delegate = self
         microphoneMonitor.onChange = { [weak self] device in self?.systemMicrophoneChanged(device) }
         microphoneMonitor.start()
-        let material = NSVisualEffectView(); material.material = .popover; material.state = .active
-        material.wantsLayer = true; material.layer?.cornerRadius = 12; material.layer?.masksToBounds = true
-        material.layer?.borderWidth = 1; material.layer?.borderColor = NSColor.separatorColor.cgColor
-        let stack = NSStackView(); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 12
+        let material = ShotUI.panel()
+        let stack = NSStackView(); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 14
         stack.translatesAutoresizingMaskIntoConstraints = false
         material.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -83,29 +82,44 @@ final class RecordingController: NSWindowController, NSWindowDelegate {
             stack.bottomAnchor.constraint(equalTo:material.bottomAnchor,constant:-14),
             stack.widthAnchor.constraint(equalToConstant:488)
         ])
+        let heading = ShotUI.heading("Recording", symbol: "record.circle")
+        let modes = NSStackView(views: [heading, NSView(), audioOnly])
+        modes.widthAnchor.constraint(equalToConstant: 488).isActive = true
+        stack.addArrangedSubview(modes)
+        stack.addArrangedSubview(ShotUI.divider(width: 488))
         sourceMode.target = self; sourceMode.action = #selector(changeSource)
         sourceMode.segmentStyle = .rounded; sourceMode.selectedSegment = 0
         sourceMode.setAccessibilityLabel("Recording source")
         for (index,symbol) in ["display","viewfinder","macwindow"].enumerated() {
             sourceMode.setImage(NSImage(systemSymbolName:symbol,accessibilityDescription:nil),forSegment:index)
-            sourceMode.setWidth(83,forSegment:index)
+            sourceMode.setWidth(96,forSegment:index)
         }
-        sourceLabel.font = .monospacedDigitSystemFont(ofSize:10,weight:.regular)
+        sourceLabel.font = .monospacedDigitSystemFont(ofSize:12,weight:.regular)
         sourceLabel.textColor = .secondaryLabelColor; sourceLabel.lineBreakMode = .byTruncatingMiddle
         sourceLabel.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
-        let header = NSStackView(views:[sourceMode,sourceLabel]); header.spacing = 12
+        let header = NSStackView(views:[sourceMode,NSView(),sourceLabel]); header.spacing = 12
         header.widthAnchor.constraint(equalToConstant:488).isActive = true
         stack.addArrangedSubview(header)
         resolution.addItems(withTitles:["Native resolution","50% resolution","Fit within 1920 × 1080"])
         resolution.setAccessibilityLabel("Recording resolution")
         fps.addItems(withTitles:Self.frameRates.map { "\($0) FPS" }); fps.selectItem(at:2)
         fps.setAccessibilityLabel("Recording FPS")
-        let quality = NSStackView(views:[resolution,fps,audioOnly]); quality.spacing = 10
+        let quality = NSStackView(views:[NSTextField(labelWithString: "Video quality"),NSView(),resolution,fps]); quality.spacing = 10
         quality.widthAnchor.constraint(equalToConstant:488).isActive = true
-        resolution.setContentHuggingPriority(.defaultLow,for:.horizontal)
+        videoRows = [header, quality]
         stack.addArrangedSubview(quality)
         for control in [camera,microphone,systemAudio,audioOnly] { control.target = self; control.action = #selector(updateOptions) }
-        let inputs = NSStackView(views:[microphone,systemAudio,camera]); inputs.spacing = 18
+        for (button, symbol) in [(microphone, "mic"), (systemAudio, "speaker.wave.2"), (camera, "video")] {
+            button.setButtonType(.pushOnPushOff)
+            button.isBordered = true
+            button.bezelStyle = .rounded
+            ShotUI.icon(symbol, on: button)
+            button.alignment = .center
+            button.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        }
+        let inputs = NSStackView(views: [microphone,systemAudio,camera])
+        inputs.distribution = .fillEqually
+        inputs.widthAnchor.constraint(equalToConstant: 488).isActive = true
         stack.addArrangedSubview(inputs)
         microphoneInputLabel.font = .systemFont(ofSize:10); microphoneInputLabel.textColor = .secondaryLabelColor
         microphoneInputLabel.lineBreakMode = .byTruncatingMiddle
@@ -121,14 +135,16 @@ final class RecordingController: NSWindowController, NSWindowDelegate {
         cameraRow.addArrangedSubview(devices); cameraRow.addArrangedSubview(corner); cameraRow.spacing = 10
         cameraRow.widthAnchor.constraint(equalToConstant:488).isActive = true
         stack.addArrangedSubview(cameraRow)
-        status.textColor = .secondaryLabelColor; status.font = .systemFont(ofSize:11)
-        status.preferredMaxLayoutWidth = 250
+        stack.addArrangedSubview(ShotUI.divider(width: 488))
+        status.textColor = .secondaryLabelColor; status.font = .systemFont(ofSize:12)
+        status.preferredMaxLayoutWidth = 230
         status.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        ShotUI.icon("record.circle.fill", on: startButton)
         startButton.target = self; startButton.action = #selector(startRecording)
-        startButton.bezelStyle = .rounded; startButton.bezelColor = .controlAccentColor
+        startButton.bezelStyle = .rounded; startButton.tint = .systemRed
         cancelButton.target = self; cancelButton.action = #selector(cancel)
         cancelButton.bezelStyle = .rounded
-        let actions = NSStackView(views:[status,cancelButton,startButton]); actions.spacing = 10
+        let actions = NSStackView(views:[status,NSView(),cancelButton,startButton]); actions.spacing = 10
         actions.widthAnchor.constraint(equalToConstant:488).isActive = true
         status.setContentHuggingPriority(.defaultLow,for:.horizontal)
         stack.addArrangedSubview(actions)
@@ -155,6 +171,8 @@ final class RecordingController: NSWindowController, NSWindowDelegate {
         microphoneInputLabel.stringValue = microphone.toolTip!
         microphoneInputLabel.isHidden = microphone.state == .off
         let isAudio = audioOnly.state == .on
+        videoRows.forEach { $0.isHidden = isAudio }
+        camera.isHidden = isAudio
         resolution.isEnabled = !isAudio; fps.isEnabled = !isAudio
         sourceMode.isEnabled = !isAudio
         camera.isEnabled = !isAudio && !cameraDevices.isEmpty
@@ -169,11 +187,12 @@ final class RecordingController: NSWindowController, NSWindowDelegate {
             if microphone.state == .on { sources.append("mic") }
             if systemAudio.state == .on { sources.append("computer audio") }
             if !isAudio && camera.state == .on { sources.append("camera") }
-            status.stringValue = sources.isEmpty ? (isAudio ? "Choose an audio source." : "Audio and camera are off.") : sources.joined(separator:" + ")
+            status.stringValue = sources.isEmpty ? (isAudio ? "Choose an audio source." : "Silent video") : sources.joined(separator:" + ").capitalized
             startButton.isEnabled = !isAudio || microphone.state == .on || systemAudio.state == .on
         }
         withoutButton.isEnabled = blockedPermission != .microphone || !isAudio || systemAudio.state == .on
         fitControls()
+        if phase == .configuring { placeControls() }
     }
     private func systemMicrophoneChanged(_ device:MicrophoneDevice?) {
         microphone.toolTip = device.map { "System input: \($0.name)" } ?? "No system input microphone"
@@ -195,6 +214,11 @@ final class RecordingController: NSWindowController, NSWindowDelegate {
         if let size = window?.contentView?.fittingSize { window?.setContentSize(size) }
     }
     // Enter capture selection directly from the menu, rather than opening a settings dialog first.
+    func beginAudio() {
+        audioOnly.state = .on
+        updateOptions()
+        showWindow(nil)
+    }
     func beginSelection() { initialSelection = true; selectArea() }
     @objc private func changeSource() {
         switch sourceMode.selectedSegment {
@@ -306,12 +330,14 @@ final class RecordingController: NSWindowController, NSWindowDelegate {
                 if options.camera != nil {
                     options.selfiePlacement = .initial(size:CGSize(width:Double(surface.width)*options.scale,height:Double(surface.height)*options.scale),corner:options.corner)
                 }
-                if !options.audioOnly {
-                    let windowID:CGWindowID? = { if case let .window(id) = source { return id }; return nil }()
-                    recordingOverlay.onStop = { [weak self] in self?.stop() }
-                    recordingOverlay.show(region:surface.screenRect,windowID:windowID,
-                        microphone:options.microphone ? try SystemMicrophone.current() : nil,systemAudio:options.systemAudio)
-                }
+                let windowID: CGWindowID? = {
+                    if !options.audioOnly, case let .window(id) = source { return id }
+                    return nil
+                }()
+                recordingOverlay.onStop = { [weak self] in self?.stop() }
+                recordingOverlay.show(region: surface.screenRect, windowID: windowID,
+                                      microphone: options.microphone ? try SystemMicrophone.current() : nil,
+                                      systemAudio: options.systemAudio, audioOnly: options.audioOnly)
                 let recording = RecordingSession(); session = recording
                 if options.camera != nil && !options.audioOnly {
                     selfieOverlay.show(region:surface.screenRect,placement:options.selfiePlacement!)

@@ -4,6 +4,7 @@ import AppKit
 @MainActor
 final class EditorWindow: NSWindow {
     var historyCommand: ((Bool) -> Void)?
+    var editorCommand: ((String, NSEvent.ModifierFlags) -> Bool)?
     var interactionBlocked = false
     override func sendEvent(_ event: NSEvent) {
         if interactionBlocked {
@@ -15,11 +16,22 @@ final class EditorWindow: NSWindow {
             default: break
             }
         }
+        // Unmodified keys can go directly to the window without passing
+        // through the application menu's key-equivalent lookup.
+        if event.type == .keyDown, event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
+           handleEditorCommand(event) { return }
         super.sendEvent(event)
+    }
+    private func handleEditorCommand(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, attachedSheet == nil,
+              (firstResponder as? NSTextView)?.isEditable != true,
+              let key = event.charactersIgnoringModifiers?.lowercased() else { return false }
+        return editorCommand?(key, event.modifierFlags.intersection([.command, .shift, .option, .control])) == true
     }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if interactionBlocked { return true }
         let modifiers = event.modifierFlags.intersection([.command,.shift,.option,.control])
+        if handleEditorCommand(event) { return true }
         guard event.type == .keyDown, event.charactersIgnoringModifiers?.lowercased() == "z",
               modifiers == [.command] || modifiers == [.command,.shift], attachedSheet == nil else {
             return super.performKeyEquivalent(with:event)

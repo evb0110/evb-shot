@@ -115,12 +115,17 @@ enum EditorTest {
             audioController.window!.contentView!.layoutSubtreeIfNeeded()
             try SelfTest.check(audioController.window!.frame.width <= 500 && audioController.window!.frame.height <= 280,"audio card stays compact after first show")
             guard let play = descendants(audioController.window!.contentView!).compactMap({ $0 as? NSButton }).first(where: { $0.identifier?.rawValue == "AudioPlayback" }) else { throw ShotError("Missing audio Play button") }
+            let slider = descendants(audioController.window!.contentView!).compactMap { $0 as? NSSlider }.first!
+            for _ in 0..<100 where !slider.isEnabled { try await Task.sleep(for: .milliseconds(20)) }
+            try SelfTest.check(slider.isEnabled && slider.maxValue > 0, "audio playback exposes its duration")
             play.performClick(nil)
             for _ in 0..<100 where play.title != "Pause" { try await Task.sleep(nanoseconds:20_000_000) }
             try SelfTest.check(play.title == "Pause","audio Play starts native playback")
             play.performClick(nil)
             for _ in 0..<100 where play.title != "Play" { try await Task.sleep(nanoseconds:20_000_000) }
             try SelfTest.check(play.title == "Play","audio Pause stops native playback")
+            slider.doubleValue = slider.maxValue / 2
+            slider.sendAction(slider.action, to: slider.target)
             try await render(audioController,name:"audio-review",folder:folder)
             board.clearContents(); board.setString("keep clipboard",forType:.string)
             try action(audioController,"Save").performClick(nil); await audioController.saveTask?.value
@@ -316,13 +321,41 @@ enum EditorTest {
         try SelfTest.check(row.arrangedSubviews.compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("System USB microphone") },"recording bar identifies the selected system microphone")
         try SelfTest.check(abs((row.arrangedSubviews.compactMap { $0 as? NSLevelIndicator }.first?.doubleValue ?? 0)-0.8)<0.001,"recording bar exposes incoming microphone level")
         try await renderWindow(overlay.controls!,name:"microphone-recording-controls",folder:folder)
+        overlay.show(region: region, systemAudio: true, audioOnly: true)
+        overlay.didStart()
+        try SelfTest.check(overlay.panels.isEmpty && overlay.controls?.isVisible == true, "audio-only recording has a stop button without darkening the desktop")
+        try await renderWindow(overlay.controls!, name: "audio-stop", folder: folder)
         let tone = try SelfTest.audioSample(index:0,frequency:880)
         try SelfTest.check(RecordingSession.microphoneLevel(tone) > 0.7,"actual PCM microphone samples drive the meter")
         selfie.hide(); try SelfTest.check(selfie.panel == nil && !panel.isVisible,"Stop removes the selfie preview")
         print("PASS live selfie preview native drag/resize, Retina/negative-origin placement parity, edge clamping, compositor pixels and system microphone meter")
     }
+    static func windowSelection(folder: URL) async throws {
+        var picked: CGWindowID?
+        let picker = WindowPicker(choices: [
+            .init(id: 10, name: "Preview", title: "Cover.png", size: CGSize(width: 840, height: 600), process: nil),
+            .init(id: 11, name: "Notes", title: "Release checklist", size: CGSize(width: 620, height: 480), process: nil),
+            .init(id: 12, name: "Safari", title: "Documentation", size: CGSize(width: 1280, height: 800), process: nil)
+        ]) { if case .window(let id) = $0 { picked = id } }
+        let window = picker.window!
+        window.setFrameOrigin(CGPoint(x: -20000, y: -20000))
+        picker.showWindow(nil)
+        let views = window.contentView!.subviews
+        let search = views.compactMap { $0 as? NSSearchField }.first!
+        let choose = views.compactMap { $0 as? NSButton }.first { $0.title == "Choose Window" }!
+        try await renderWindow(window, name: "window-picker", folder: folder)
+        search.stringValue = "missing"
+        picker.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
+        try SelfTest.check(!choose.isEnabled, "empty window search cannot confirm a stale choice")
+        search.stringValue = "CHECKLIST"
+        picker.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
+        choose.performClick(nil)
+        try SelfTest.check(picked == 11, "filtered window selection returns the matching window ID")
+    }
+
     static func run(folder: URL) async throws {
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        try await windowSelection(folder: folder)
         try await liveSelfieControls(folder:folder)
         try await recordingPermissionRegression(folder:folder)
         try statusIcon(folder:folder)
@@ -364,7 +397,21 @@ enum EditorTest {
         let canvas = controller.canvas!, document = controller.editDocument!
         let toolbarItems = controller.window!.toolbar!.items
         print("EDITOR TOOLBAR \(toolbarItems.map { "\($0.itemIdentifier.rawValue):\(String(describing:$0.view?.frame))" })")
-        try SelfTest.check(Set(["tools","style","history","save"]).isSubset(of:Set(toolbarItems.filter { $0.view != nil }.map { $0.itemIdentifier.rawValue })),"annotation, style, history and save toolbar groups exist before display")
+        try SelfTest.check(Set(["history","save"]).isSubset(of:Set(toolbarItems.filter { $0.view != nil }.map { $0.itemIdentifier.rawValue })), "history and saving stay in the window toolbar")
+        let workspace = controller.window!.contentView!
+        workspace.layoutSubtreeIfNeeded()
+        let labels = descendants(workspace).compactMap { $0 as? NSButton }.filter { !$0.isHiddenOrHasHiddenAncestor }
+        for tool in EditorTool.allCases {
+            guard let button = labels.first(where: { $0.title == tool.rawValue }) else { throw ShotError("Missing tool: \(tool.rawValue)") }
+            try SelfTest.check(button.bounds.width > 24 && button.isEnabled, "named tool has a usable target")
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: controller.window!.windowNumber, context: nil, characters: tool.shortcut, charactersIgnoringModifiers: tool.shortcut, isARepeat: false, keyCode: 0)!
+            try SelfTest.check(controller.window!.performKeyEquivalent(with: event) && canvas.tool == tool, "editor shortcut selects \(tool.rawValue)")
+        }
+        let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: controller.window!.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
+        controller.window!.sendEvent(escape)
+        try SelfTest.check(canvas.tool == .select && canvas.pendingCrop == nil, "Escape leaves crop without modifying the image")
+        try SelfTest.check(controller.color.isDescendant(of: workspace), "style controls remain in the editor")
+        canvas.setTool(.select)
         let unedited = try await document.export()
         try SelfTest.check(unedited == source,"unedited export keeps the original file")
         controller.window!.contentView!.layoutSubtreeIfNeeded(); canvas.relayout()
@@ -384,7 +431,7 @@ enum EditorTest {
             }
         }
         let bluePixels = try selectionBluePixels()
-        let colorButton = toolbarItems.first { $0.itemIdentifier.rawValue == "style" }!.view!.subviews.compactMap { $0 as? AnnotationColorButton }.first!
+        let colorButton = controller.color
         let palette = colorButton.makePalette()
         func descendants(_ view:NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         let blueSwatch = descendants(palette.view).compactMap { $0 as? NSButton }.first { $0.toolTip == "Blue" }!
@@ -507,6 +554,25 @@ enum EditorTest {
         try SelfTest.check(restored.state == document.state,"reopened draft redo restores exact objects and crop")
         let retained = try Data(contentsOf:source); try SelfTest.check(retained == original,"original file remains byte-identical")
         try await render(controller,name:"editor",folder:folder)
+        // The window context can inherit the flipped text matrix of a control.
+        // Drawing the same annotation must produce the same pixels either way.
+        func textPixels(flipped: Bool) throws -> Data {
+            let context = CGContext(data: nil, width: 640, height: 480, bitsPerComponent: 8, bytesPerRow: 640 * 4,
+                                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            context.translateBy(x: 0, y: 480)
+            context.scaleBy(x: 1, y: -1)
+            if flipped { context.textMatrix = CGAffineTransform(scaleX: 1, y: -1) }
+            MarkRenderer.draw(document.state.marks[2], in: context)
+            return try PixelFrame(image: context.makeImage()!).rgba
+        }
+        let normalText = try textPixels(flipped: false), flippedText = try textPixels(flipped: true)
+        try SelfTest.check(normalText == flippedText && normalText.contains(255), "annotation orientation is independent of preceding UI labels")
+        controller.window?.setFrameOrigin(CGPoint(x: -20000, y: -20000))
+        controller.window?.appearance = NSAppearance(named: .darkAqua)
+        controller.showWindow(nil)
+        controller.window?.displayIfNeeded()
+        try await render(controller, name: "editor-dark", folder: folder)
+        controller.window?.appearance = nil
         canvas.setTool(.crop)
         drag(.crop,CGPoint(x:80,y:90),CGPoint(x:560,y:400))
         try await render(controller,name:"crop",folder:folder)
@@ -537,6 +603,13 @@ enum EditorTest {
         try SelfTest.check(recorder.selectedSourceIndex == 0,"full screen selection highlights Screen")
         try SelfTest.check(recorder.window!.styleMask.contains(.nonactivatingPanel) && !recorder.window!.hidesOnDeactivate,"recording controls float without stealing focus")
         try await renderRecorder(recorder,folder:folder)
+        recorder.beginAudio()
+        let audioButtons = descendants(recorder.window!.contentView!).compactMap { $0 as? NSButton }
+        let start = audioButtons.first { $0.title == "Start Recording" }!
+        try SelfTest.check(fps.isHiddenOrHasHiddenAncestor && !start.isEnabled, "audio setup hides video quality and requires an explicit input")
+        audioButtons.first { $0.title == "Computer audio" }!.performClick(nil)
+        try SelfTest.check(start.isEnabled, "computer audio enables audio-only recording")
+        try await renderWindow(recorder.window!, name: "audio-setup", folder: folder)
         recorder.close()
         let scrollFolder = folder.appendingPathComponent("scroll-panel")
         try FileManager.default.createDirectory(at:scrollFolder,withIntermediateDirectories:true)
@@ -752,7 +825,7 @@ enum EditorTest {
         let title = mode == .none ? "Save" : mode == .filePath ? "Save & Copy Path" : "Save & Copy"
         let button = buttons.first { $0.title == title }!
         try SelfTest.check(!button.isHidden && button.isEnabled,"each save action is available outside crop/trim")
-        let swatch = toolbar.first { $0.itemIdentifier.rawValue == "style" }?.view?.subviews.first { $0 is AnnotationColorButton }
+        let swatch = controller.artifact.kind == .image ? controller.color : nil
         func pixels(_ view:NSView?) throws -> Data? {
             guard let view else { return nil }
             let bitmap = view.bitmapImageRepForCachingDisplay(in:view.bounds)!

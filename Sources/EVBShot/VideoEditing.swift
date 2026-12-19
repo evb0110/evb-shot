@@ -23,6 +23,16 @@ struct VideoEdits: Equatable {
 }
 
 enum VideoEditing {
+    // A live recording can begin with an empty edit before the frame clock
+    // emits its first sample. The enclosing track range still starts at zero.
+    static func firstFrameTime(_ track: AVAssetTrack) async throws -> CMTime {
+        let segments = try await track.load(.segments)
+        if let first = segments.first(where: { !$0.isEmpty }) {
+            return first.timeMapping.target.start
+        }
+        return try await track.load(.timeRange).start
+    }
+
     static func composition(asset:AVAsset, crop:CGRect) async throws -> AVVideoComposition {
         guard let track = try await asset.loadTracks(withMediaType:.video).first else { throw ShotError("This file has no video.") }
         let natural = try await track.load(.naturalSize), transform = try await track.load(.preferredTransform)

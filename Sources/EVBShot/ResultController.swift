@@ -12,16 +12,20 @@ final class ResultController: NSWindowController, NSWindowDelegate, NSToolbarDel
     private let dimensions = NSTextField(labelWithString: "")
     private let status = NSTextField(labelWithString: "")
     private let audio = NSButton(checkboxWithTitle: "Include audio", target: nil, action: nil)
+    private let timeline = NSSlider(value: 0, minValue: 0, maxValue: 1, target: nil, action: nil)
+    private let timeLabel = NSTextField(labelWithString: "0:00 / –:––")
+    private var timeObserver: Any?
+    private var durationObservation: NSKeyValueObservation?
     private let audioPlay = NSButton(title:"Play",target:nil,action:nil)
     private let savePath = NSButton(title: "Save & Copy Path", target: nil, action: nil)
-    private let saveMedia = NSButton(title: "Save & Copy", target: nil, action: nil)
+    private let saveMedia = PrimaryButton(title: "Save & Copy", target: nil, action: nil)
     private let save = NSButton(title: "Save", target: nil, action: nil)
-    private let cropApply = NSButton(title: "Crop", target: nil, action: nil)
+    private let cropApply = PrimaryButton(title: "Crop", target: nil, action: nil)
     private let cropCancel = NSButton(title: "Cancel", target: nil, action: nil)
     private let undoButton = NSButton()
     private let redoButton = NSButton()
     private let deleteButton = NSButton()
-    private let color = AnnotationColorButton(frame:.zero)
+    let color = AnnotationColorButton(frame:.zero)
     private let stroke = NSPopUpButton()
     private let font = NSPopUpButton()
     private var toolButtons: [EditorTool: NSButton] = [:]
@@ -62,10 +66,12 @@ final class ResultController: NSWindowController, NSWindowDelegate, NSToolbarDel
         let noticeHeight:CGFloat = compact ? artifact.notice.map {
             min(64,ceil(($0 as NSString).boundingRect(with:CGSize(width:392,height:10000),options:[.usesLineFragmentOrigin,.usesFontLeading],attributes:[.font:NSFont.systemFont(ofSize:11)]).height)+12)
         } ?? 0 : 0
-        let initialSize = NSSize(width:compact ? 420 : artifact.kind == .video ? 960 : 820,height:baseHeight+noticeHeight)
+        let initialSize = NSSize(width:compact ? 468 : artifact.kind == .video ? 960 : 820,height:baseHeight+noticeHeight)
         let style:NSWindow.StyleMask = compact ? [.titled,.closable,.miniaturizable] : [.titled,.closable,.resizable,.miniaturizable]
         let window = EditorWindow(contentRect:CGRect(origin:.zero,size:initialSize), styleMask:style, backing:.buffered, defer:false)
-        window.title = "EVB Shot"; window.titleVisibility = .hidden; window.toolbarStyle = .unifiedCompact
+        window.title = artifact.kind == .image ? "Screenshot" : compact ? "Audio Recording" : "Screen Recording"
+        window.titleVisibility = compact ? .hidden : .visible
+        window.toolbarStyle = .unifiedCompact
         window.isReleasedWhenClosed = false; window.hidesOnDeactivate = false
         if compact { window.level = .floating; window.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary] }
         super.init(window:window); window.delegate = self
@@ -90,11 +96,14 @@ final class ResultController: NSWindowController, NSWindowDelegate, NSToolbarDel
             player?.isMuted = mutePlayback
         }
         setupControls()
+        window.editorCommand = { [weak self] key, flags in
+            self?.runCommand(key, flags: flags) ?? false
+        }
         let toolbar = NSToolbar(identifier:"EVBShot.Editor")
         toolbar.delegate = self; toolbar.displayMode = .iconOnly; toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
         let content = NSView(frame:CGRect(origin:.zero,size:initialSize))
-        content.wantsLayer = true; content.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        window.backgroundColor = .windowBackgroundColor
         let main: NSView
         if artifact.kind == .image {
             scroll.hasHorizontalScroller = true; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
@@ -143,7 +152,11 @@ final class ResultController: NSWindowController, NSWindowDelegate, NSToolbarDel
                         previewGenerator = generator
                         previewTask = Task { [weak self, weak poster] in
                             do {
-                                let frame = try await generator.image(at:.zero).image
+                                guard let track = try await generator.asset.loadTracks(withMediaType: .video).first else {
+                                    throw ShotError("No video track to preview.")
+                                }
+                                let first = try await VideoEditing.firstFrameTime(track)
+                                let frame = try await generator.image(at: first).image
                                 guard !Task.isCancelled else { return }
                                 poster?.image = NSImage(cgImage:frame,size:NSSize(width:frame.width,height:frame.height))
                             } catch {
@@ -161,14 +174,35 @@ final class ResultController: NSWindowController, NSWindowDelegate, NSToolbarDel
                     } catch { status.stringValue = error.localizedDescription }
                 }
             } else {
-                let symbol = NSImageView(image:NSImage(systemSymbolName:"waveform",accessibilityDescription:"Audio recording")!)
-                symbol.contentTintColor = .secondaryLabelColor; symbol.symbolConfiguration = .init(pointSize:30,weight:.regular)
-                symbol.heightAnchor.constraint(equalToConstant:64).isActive = true
-                audioPlay.target = self; audioPlay.action = #selector(togglePlayback); audioPlay.bezelStyle = .rounded
+                audioPlay.target = self
+                audioPlay.action = #selector(togglePlayback)
+                audioPlay.bezelStyle = .rounded
                 audioPlay.identifier = NSUserInterfaceItemIdentifier("AudioPlayback")
-                audioPlay.image = NSImage(systemSymbolName:"play.fill",accessibilityDescription:nil); audioPlay.imagePosition = .imageLeading
-                let audioCard = NSStackView(views:[symbol,audioPlay]); audioCard.orientation = .vertical; audioCard.spacing = 8
-                audioCard.alignment = .centerX
+                ShotUI.icon("play.fill", on: audioPlay)
+                audioPlay.widthAnchor.constraint(equalToConstant: 88).isActive = true
+                timeline.target = self
+                timeline.action = #selector(seekAudio)
+                timeline.isEnabled = false
+                timeline.setAccessibilityLabel("Playback position")
+                timeline.widthAnchor.constraint(equalToConstant: 192).isActive = true
+                timeLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+                let playback = NSStackView(views: [audioPlay, timeline, timeLabel])
+                playback.spacing = 12
+                let audioCard = NSStackView(views: [ShotUI.heading("Audio recording", symbol: "waveform"), playback])
+                audioCard.orientation = .vertical
+                audioCard.alignment = .leading
+                audioCard.spacing = 14
+                audioCard.edgeInsets = NSEdgeInsets(top: 14, left: 24, bottom: 14, right: 24)
+                // A paused player may never issue a periodic tick after loading.
+                durationObservation = player?.currentItem?.observe(\.duration, options: [.initial, .new]) { [weak self] _, _ in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        self.updateAudioTime(self.player?.currentTime().seconds ?? 0)
+                    }
+                }
+                timeObserver = player?.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 5), queue: .main) { [weak self] time in
+                    Task { @MainActor in self?.updateAudioTime(time.seconds) }
+                }
                 playbackObservation = player?.observe(\.rate,options:[.new]) { [weak self] player,_ in
                     let playing = player.rate > 0
                     Task { @MainActor in
@@ -181,7 +215,13 @@ final class ResultController: NSWindowController, NSWindowDelegate, NSToolbarDel
         }
         let footer = NSStackView(); footer.spacing = 12; footer.alignment = .centerY
         footer.edgeInsets = NSEdgeInsets(top:0,left:14,bottom:0,right:14)
-        if artifact.kind == .image { footer.addArrangedSubview(zoom) }
+        if artifact.kind == .image {
+            footer.addArrangedSubview(zoom)
+            let fit = NSButton(image: NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: "Fit image")!, target: self, action: #selector(fitImage))
+            fit.isBordered = false
+            fit.toolTip = "Fit image (⌘0)"
+            footer.addArrangedSubview(fit)
+        }
         if artifact.kind == .video && artifact.hasAudio { audio.state = .on; footer.addArrangedSubview(audio) }
         dimensions.font = .monospacedDigitSystemFont(ofSize:11,weight:.regular); dimensions.textColor = .secondaryLabelColor
         dimensions.lineBreakMode = .byTruncatingTail; dimensions.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
@@ -191,6 +231,31 @@ final class ResultController: NSWindowController, NSWindowDelegate, NSToolbarDel
         status.setContentCompressionResistancePriority(.defaultLow,for:.horizontal); footer.addArrangedSubview(status)
         let reveal = NSButton(image:NSImage(systemSymbolName:"folder",accessibilityDescription:"Show capture in Finder")!,target:self,action:#selector(revealDraft))
         reveal.bezelStyle = .inline; reveal.isBordered = false; reveal.toolTip = "Show capture in Finder"; footer.addArrangedSubview(reveal)
+        var workspaceTop = content.topAnchor
+        if artifact.kind == .image {
+            let tools = NSStackView(views: EditorTool.allCases.compactMap { toolButtons[$0] })
+            tools.spacing = 6
+            let style = NSStackView(views: [color, stroke, font])
+            style.spacing = 8
+            for view in [tools, style] {
+                view.translatesAutoresizingMaskIntoConstraints = false
+                content.addSubview(view)
+            }
+            let strip = NSLayoutGuide()
+            content.addLayoutGuide(strip)
+            NSLayoutConstraint.activate([
+                strip.topAnchor.constraint(equalTo: content.topAnchor),
+                strip.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+                strip.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+                strip.heightAnchor.constraint(equalToConstant: 50),
+                tools.leadingAnchor.constraint(equalTo: strip.leadingAnchor, constant: 16),
+                tools.centerYAnchor.constraint(equalTo: strip.centerYAnchor),
+                style.trailingAnchor.constraint(equalTo: strip.trailingAnchor, constant: -16),
+                style.centerYAnchor.constraint(equalTo: strip.centerYAnchor),
+                style.leadingAnchor.constraint(greaterThanOrEqualTo: tools.trailingAnchor, constant: 12)
+            ])
+            workspaceTop = strip.bottomAnchor
+        }
         main.translatesAutoresizingMaskIntoConstraints = false; footer.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(main); content.addSubview(footer)
         let available = NSScreen.underPointer.visibleFrame.insetBy(dx:16,dy:16)
@@ -212,9 +277,9 @@ final class ResultController: NSWindowController, NSWindowDelegate, NSToolbarDel
         }
         NSLayoutConstraint.activate([
             main.leadingAnchor.constraint(equalTo:content.leadingAnchor), main.trailingAnchor.constraint(equalTo:content.trailingAnchor),
-            main.topAnchor.constraint(equalTo:content.topAnchor), main.bottomAnchor.constraint(equalTo:mediaBottom),
+            main.topAnchor.constraint(equalTo:workspaceTop), main.bottomAnchor.constraint(equalTo:mediaBottom),
             footer.leadingAnchor.constraint(equalTo:content.leadingAnchor), footer.trailingAnchor.constraint(equalTo:content.trailingAnchor),
-            footer.bottomAnchor.constraint(equalTo:content.bottomAnchor), footer.heightAnchor.constraint(equalToConstant:34),
+            footer.bottomAnchor.constraint(equalTo:content.bottomAnchor), footer.heightAnchor.constraint(equalToConstant:40),
             content.widthAnchor.constraint(greaterThanOrEqualToConstant:min(compact ? initialSize.width : 700,maximum.width)),
             content.widthAnchor.constraint(lessThanOrEqualToConstant:min(compact ? initialSize.width : 1100,maximum.width)),
             content.heightAnchor.constraint(greaterThanOrEqualToConstant:min(compact ? initialSize.height : 380,maximum.height)),
@@ -234,9 +299,12 @@ final class ResultController: NSWindowController, NSWindowDelegate, NSToolbarDel
     private func setupControls() {
         for tool in EditorTool.allCases {
             let button = NSButton(image:NSImage(systemSymbolName:tool.symbol,accessibilityDescription:tool.rawValue)!,target:self,action:#selector(toolClicked))
-            button.identifier = NSUserInterfaceItemIdentifier(tool.rawValue); button.toolTip = tool.rawValue
+            button.identifier = NSUserInterfaceItemIdentifier(tool.rawValue)
+            button.title = tool.rawValue
+            button.imagePosition = .imageLeading
+            button.toolTip = "\(tool.rawValue) (\(tool.shortcut.uppercased()))"
             button.setAccessibilityLabel(tool.rawValue); button.setButtonType(.pushOnPushOff); button.bezelStyle = .texturedRounded
-            button.widthAnchor.constraint(equalToConstant:30).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 30).isActive = true
             toolButtons[tool] = button
         }
         color.color = MarkColor.red.nsColor; color.colorChanged = { [weak self] in self?.styleChanged() }
@@ -248,7 +316,9 @@ final class ResultController: NSWindowController, NSWindowDelegate, NSToolbarDel
         font.target = self; font.action = #selector(styleChanged); font.setAccessibilityLabel("Text size")
         for (button,symbol,label,action) in [(undoButton,"arrow.uturn.backward","Undo",#selector(undo)),(redoButton,"arrow.uturn.forward","Redo",#selector(redo)),(deleteButton,"trash","Delete annotation",#selector(deleteMark))] {
             button.image = NSImage(systemSymbolName:symbol,accessibilityDescription:label); button.target = self; button.action = action
-            button.toolTip = label; button.setAccessibilityLabel(label); button.bezelStyle = .texturedRounded
+            button.toolTip = label; button.setAccessibilityLabel(label); button.isBordered = false
+            button.contentTintColor = .labelColor
+            button.widthAnchor.constraint(equalToConstant: 26).isActive = true
         }
         zoom.addItems(withTitles:["Fit","Fit width","50%","100%","200%","400%"])
         if artifact.height > artifact.width * 3 { zoom.selectItem(at:1) }
@@ -262,7 +332,13 @@ final class ResultController: NSWindowController, NSWindowDelegate, NSToolbarDel
         save.target = self; save.action = #selector(saveOnly); save.bezelStyle = .rounded
         cropApply.target = self; cropApply.action = #selector(applyCrop); cropApply.bezelStyle = .rounded; cropApply.bezelColor = .controlAccentColor
         cropCancel.target = self; cropCancel.action = #selector(cancelCrop); cropCancel.bezelStyle = .rounded
+        save.toolTip = "Save to \(saveSettings.folder.path) (⌘S)"
+        savePath.toolTip?.append(" (⌥⌘S)")
+        saveMedia.toolTip?.append(" (⇧⌘S)")
+        ShotUI.icon("doc.on.doc", on: saveMedia)
+        saveMedia.contentTintColor = .controlAccentColor
         actions = NSStackView(views:[save,savePath,saveMedia,cropCancel,cropApply]); actions.spacing = 8
+        actions.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 6)
         for (button,symbol,action) in [(trimVideo,"timeline.selection",#selector(beginVideoTrim)),(cropVideo,"crop",#selector(beginVideoCrop)),(resetVideo,"arrow.counterclockwise",#selector(resetVideoEdits))] {
             button.target = self; button.action = action; button.bezelStyle = .texturedRounded
             button.image = NSImage(systemSymbolName:symbol,accessibilityDescription:nil); button.imagePosition = .imageLeading
@@ -271,7 +347,7 @@ final class ResultController: NSWindowController, NSWindowDelegate, NSToolbarDel
     }
     func toolbarDefaultItemIdentifiers(_ toolbar:NSToolbar) -> [NSToolbarItem.Identifier] {
         var ids: [NSToolbarItem.Identifier] = []
-        if artifact.kind == .image { ids = [NSToolbarItem.Identifier("tools"), NSToolbarItem.Identifier("style"), NSToolbarItem.Identifier("history")] }
+        if artifact.kind == .image { ids = [NSToolbarItem.Identifier("history")] }
         if artifact.kind == .video { ids = [NSToolbarItem.Identifier("videoTools")] }
         ids.append(.flexibleSpace); ids.append(NSToolbarItem.Identifier("save")); return ids
     }
@@ -279,8 +355,6 @@ final class ResultController: NSWindowController, NSWindowDelegate, NSToolbarDel
     func toolbar(_ toolbar:NSToolbar,itemForItemIdentifier id:NSToolbarItem.Identifier,willBeInsertedIntoToolbar:Bool) -> NSToolbarItem? {
         let item = NSToolbarItem(itemIdentifier:id)
         switch id.rawValue {
-        case "tools": item.view = NSStackView(views:EditorTool.allCases.compactMap { toolButtons[$0] }); item.label = "Annotation tools"
-        case "style": item.view = NSStackView(views:[color,stroke,font]); item.label = "Style"
         case "history": item.view = NSStackView(views:[undoButton,redoButton,deleteButton]); item.label = "History"
         case "videoTools": item.view = NSStackView(views:[trimVideo,cropVideo,resetVideo]); item.label = "Video editing"
         case "save": item.view = actions; item.label = "Save"
@@ -306,13 +380,14 @@ final class ResultController: NSWindowController, NSWindowDelegate, NSToolbarDel
                 font.selectItem(at:[16,24,32,48,64,96].firstIndex(of:Int(mark.fontSize)) ?? 3)
             }
             font.isHidden = canvas.tool != .text && canvas.selectedMark?.kind != .text
-            stroke.isHidden = !font.isHidden
+            stroke.isHidden = !font.isHidden || cropping
+            color.isHidden = cropping
             color.isEnabled = !cropping && !busy; font.isEnabled = !busy; stroke.isEnabled = !busy
             undoButton.isEnabled = document.history.canUndo && !cropping && !busy; redoButton.isEnabled = document.history.canRedo && !cropping && !busy
             deleteButton.isEnabled = canvas.selectedMark != nil && !cropping && !busy
             window?.isDocumentEdited = document.state != (savedState ?? ImageEditState(crop:CGRect(x:0,y:0,width:document.width,height:document.height)))
             if let error = document.persistenceError { status.stringValue = "Cannot keep draft edits: \(error.localizedDescription)" }
-            else if cropping { status.stringValue = "Drag the crop handles, then choose Crop" }
+            else if cropping { status.stringValue = "Drag the crop handles · Return to apply · Esc to cancel" }
             else if status.stringValue.hasPrefix("Drag the crop") { status.stringValue = "" }
         } else if artifact.kind == .video {
             let rect = videoCropping ? videoCropView?.selection : videoEdits.crop
@@ -328,11 +403,53 @@ final class ResultController: NSWindowController, NSWindowDelegate, NSToolbarDel
             resetVideo.isEnabled = videoTask == nil && !trimming && videoEdits != VideoEdits()
             window?.isDocumentEdited = videoEdits != VideoEdits()
         } else {
-            dimensions.stringValue = artifact.kind == .audio ? "Audio recording · AAC" : "\(artifact.width.formatted()) × \(artifact.height.formatted()) px"
+            dimensions.stringValue = artifact.kind == .audio ? "AAC audio" : "\(artifact.width.formatted()) × \(artifact.height.formatted()) px"
             cropApply.isHidden = true; cropCancel.isHidden = true
         }
         savePath.isEnabled = !busy && !trimming; save.isEnabled = savePath.isEnabled; saveMedia.isEnabled = savePath.isEnabled
     }
+    private func runCommand(_ key: String, flags: NSEvent.ModifierFlags) -> Bool {
+        guard !busy, !trimming else { return false }
+        if key == "s", canvas?.tool != .crop, !videoCropping {
+            switch flags {
+            case [.command]: saveOnly()
+            case [.command, .shift]: saveAndCopyMedia()
+            case [.command, .option]: saveAndCopyPath()
+            default: return false
+            }
+            return true
+        }
+        if key == "\u{1b}", canvas?.tool == .crop || videoCropping { cancelCrop(); return true }
+        if key == "\r", !cropApply.isHidden && cropApply.isEnabled { applyCrop(); return true }
+        guard let canvas else { return false }
+        if key == "0", flags == [.command] { fitImage(); return true }
+        guard flags.isEmpty else { return false }
+        if key == "\u{7f}", canvas.selectedMark != nil { deleteMark(); return true }
+        if let tool = EditorTool.allCases.first(where: { $0.shortcut == key }) {
+            canvas.setTool(tool)
+            return true
+        }
+        return false
+    }
+
+    @objc private func fitImage() { zoom.selectItem(at: 0); zoomChanged() }
+
+    private func updateAudioTime(_ seconds: Double) {
+        guard let duration = player?.currentItem?.duration.seconds, duration.isFinite, duration > 0, seconds.isFinite else { return }
+        timeline.isEnabled = true
+        timeline.maxValue = duration
+        if !timeline.isHighlighted { timeline.doubleValue = seconds }
+        func clock(_ value: Double) -> String {
+            let n = Int(max(0, value))
+            return String(format: "%d:%02d", n / 60, n % 60)
+        }
+        timeLabel.stringValue = "\(clock(seconds)) / \(clock(duration))"
+    }
+
+    @objc private func seekAudio() {
+        player?.seek(to: CMTime(seconds: timeline.doubleValue, preferredTimescale: 600))
+    }
+
     @objc private func toolClicked(_ sender:NSButton) {
         guard let id = sender.identifier?.rawValue, let tool = EditorTool(rawValue:id) else { return }
         canvas?.setTool(tool); updateControls()
@@ -394,13 +511,14 @@ final class ResultController: NSWindowController, NSWindowDelegate, NSToolbarDel
                 guard let track = try await asset.loadTracks(withMediaType:.video).first else { throw ShotError("This file has no video.") }
                 let range = try await track.load(.timeRange), interval = try await track.load(.minFrameDuration)
                 let step = interval.isNumeric && interval.seconds > 0 ? interval.seconds : 1/Double(max(1,try await track.load(.nominalFrameRate)))
-                let position = min(max(range.start.seconds,time.seconds),max(range.start.seconds,range.end.seconds-step))
+                let first = try await VideoEditing.firstFrameTime(track)
+                let position = min(max(first.seconds, time.seconds), max(first.seconds, range.end.seconds - step))
                 let image = try await generator.image(at:CMTime(seconds:position,preferredTimescale:60000)).image
                 guard !Task.isCancelled else { return }
                 videoCropFrame.image = NSImage(cgImage:image,size:CGSize(width:image.width,height:image.height))
                 videoCropFrame.isHidden = false; videoPlayerView?.isHidden = true
                 crop.selection = videoEdits.crop ?? CGRect(origin:.zero,size:crop.sourceSize); crop.isHidden = false
-                status.stringValue = "Drag the corner handles, or drag inside to move"
+                status.stringValue = "Drag to move or resize · Return to apply · Esc to cancel"
             } catch { videoCropping = false; status.stringValue = error.localizedDescription }
         }
         updateControls()
@@ -459,6 +577,8 @@ final class ResultController: NSWindowController, NSWindowDelegate, NSToolbarDel
     func windowWillClose(_ notification:Notification) {
         previewTask?.cancel(); previewTask = nil; previewGenerator?.cancelAllCGImageGeneration(); previewGenerator = nil; playbackObservation = nil
         videoTask?.cancel(); videoLoadObservation = nil
+        durationObservation = nil
+        if let timeObserver { player?.removeTimeObserver(timeObserver); self.timeObserver = nil }
         canvas?.commitText(); color.detachPanel(); player?.pause(); player = nil
         if let resizeObserver { NotificationCenter.default.removeObserver(resizeObserver) }
         onClose?()

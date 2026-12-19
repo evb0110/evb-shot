@@ -235,6 +235,13 @@ enum SelfTest {
         guard let sample else { throw ShotError("Fixture audio sample failed") }; return sample
     }
     static func media(folder: URL) async throws {
+        let delayed = RecordingSession()
+        let delayedFolder = folder.appendingPathComponent("delayed-video")
+        try delayed.startFixture(width: 320, height: 180, options: RecordingOptions(), folder: delayedFolder)
+        try await delayed.feedFixture((6..<30).map { try videoSample(index: $0, width: 320, height: 180) }, type: .screen)
+        let delayedArtifact = try await delayed.stop()
+        try await EditorTest.mediaResults(video: delayedArtifact, folder: delayedFolder)
+        print("PASS recording review with a 200 ms gap before the first video frame")
         var missingOptions = RecordingOptions(); missingOptions.microphone = true
         let missingMic = RecordingSession()
         try missingMic.startFixture(width:160,height:90,options:missingOptions,folder:folder.appendingPathComponent("missing-microphone"))

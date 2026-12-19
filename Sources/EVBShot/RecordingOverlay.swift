@@ -23,27 +23,27 @@ final class RecordingOverlay {
 
     init(presentation: Presentation = .desktop) { self.presentation = presentation }
 
-    func show(region: CGRect, windowID: CGWindowID? = nil, microphone:MicrophoneDevice? = nil, systemAudio:Bool = false) {
+    func show(region: CGRect, windowID: CGWindowID? = nil, microphone:MicrophoneDevice? = nil, systemAudio:Bool = false, audioOnly: Bool = false) {
         hide()
         self.region = region; self.windowID = windowID
-        rebuildCurtains()
+        if !audioOnly { rebuildCurtains() }
         let panel = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 380, height: 44),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         configure(panel, identifier: "RecordingStopControls")
         panel.hasShadow = true; panel.isMovableByWindowBackground = true
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
-        let material = NSVisualEffectView(); material.material = .hudWindow; material.state = .active
-        material.wantsLayer = true; material.layer?.cornerRadius = 11; material.layer?.masksToBounds = true
-        let dot = NSImageView(image: NSImage(systemSymbolName: "record.circle.fill", accessibilityDescription: "Recording")!)
+        let material = ShotUI.panel()
+        let dot = NSImageView(image: NSImage(systemSymbolName: audioOnly ? "waveform" : "record.circle.fill", accessibilityDescription: "Recording")!)
         dot.contentTintColor = .systemRed
         elapsed.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         elapsed.stringValue = "Starting…"
-        let stop = NSButton(title: "Stop", image: NSImage(systemSymbolName: "stop.fill", accessibilityDescription: nil)!, target: self, action: #selector(stopRecording))
+        let stop = PrimaryButton(title: "Stop", image: NSImage(systemSymbolName: "stop.fill", accessibilityDescription: nil)!, target: self, action: #selector(stopRecording))
+        stop.tint = .systemRed
         stop.bezelStyle = .rounded; stop.setAccessibilityLabel("Stop recording")
         stop.isEnabled = false; stopButton = stop
         microphoneName = microphone?.name
-        audioStatus.font = .systemFont(ofSize:10); audioStatus.lineBreakMode = .byTruncatingMiddle
-        audioStatus.stringValue = microphone.map { "Mic: \($0.name) · waiting…" } ?? (systemAudio ? "Computer audio · microphone off" : "Audio off")
+        audioStatus.font = .systemFont(ofSize:11); audioStatus.lineBreakMode = .byTruncatingMiddle
+        audioStatus.stringValue = microphone.map { "Mic: \($0.name) · waiting…" } ?? (systemAudio ? "Computer audio" : "Audio off")
         audioStatus.setAccessibilityIdentifier("RecordingAudioStatus")
         microphoneMeter.levelIndicatorStyle = .continuousCapacity; microphoneMeter.minValue = 0; microphoneMeter.maxValue = 1
         microphoneMeter.doubleValue = 0; microphoneMeter.isHidden = microphone == nil
@@ -57,7 +57,10 @@ final class RecordingOverlay {
         ])
         panel.contentView = material; controls = panel; placeControls(); panel.orderFrontRegardless()
         screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.rebuildCurtains(); self?.placeControls() }
+            MainActor.assumeIsolated {
+                if !audioOnly { self?.rebuildCurtains() }
+                self?.placeControls()
+            }
         }
         if windowID != nil {
             // External windows have no AppKit move notification. Refresh only

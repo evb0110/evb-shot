@@ -74,6 +74,11 @@ enum MarkRenderer {
                 context.strokePath()
             }
         case .text:
+            // AppKit can leave a flipped text matrix after drawing labels in
+            // the shared window context. Core Text uses our explicit flip below.
+            let originalMatrix = context.textMatrix
+            defer { context.textMatrix = originalMatrix }
+            context.textMatrix = .identity
             for (index, line) in textLines(mark).enumerated() {
                 var ascent: CGFloat = 0; CTLineGetTypographicBounds(line, &ascent, nil, nil)
                 context.saveGState()

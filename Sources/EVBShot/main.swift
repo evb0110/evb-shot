@@ -1,5 +1,6 @@
 import AppKit
 import ImageIO
+import UniformTypeIdentifiers
 
 @MainActor
 enum StatusIcon {
@@ -38,7 +39,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         appMenu.addItem(item("Settings…",#selector(showSettings),symbol:"gearshape"))
         appMenu.addItem(item("Check for Updates…",#selector(checkForUpdates),symbol:"arrow.triangle.2.circlepath"))
         appMenu.addItem(.separator()); appMenu.addItem(item("Quit EVB Shot",#selector(quit),symbol:"power"))
-        appItem.submenu = appMenu; mainMenu.addItem(appItem); NSApp.mainMenu = mainMenu
+        appItem.submenu = appMenu
+        mainMenu.addItem(appItem)
+        let file = NSMenu(title: "File")
+        let open = item("Open Screenshot…", #selector(chooseImage))
+        open.keyEquivalent = "o"
+        file.addItem(open)
+        file.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let edit = NSMenu(title: "Edit")
+        for (title, selector, key) in [("Cut", #selector(NSText.cut(_:)), "x"),
+                                       ("Copy", #selector(NSText.copy(_:)), "c"),
+                                       ("Paste", #selector(NSText.paste(_:)), "v"),
+                                       ("Select All", #selector(NSText.selectAll(_:)), "a")] {
+            edit.addItem(withTitle: title, action: selector, keyEquivalent: key)
+        }
+        for submenu in [file, edit] {
+            let parent = NSMenuItem()
+            parent.submenu = submenu
+            mainMenu.addItem(parent)
+        }
+        NSApp.mainMenu = mainMenu
         closeObserver = NotificationCenter.default.addObserver(forName:NSWindow.willCloseNotification,object:nil,queue:.main) { [weak self] note in
             MainActor.assumeIsolated {
                 guard let self, let window = note.object as? NSWindow, window === self.aboutWindow else { return }
@@ -54,16 +74,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         for index in CommandLine.arguments.indices where CommandLine.arguments[index] == "--show-capture" && CommandLine.arguments.indices.contains(index + 1) {
             do {
                 let url = URL(fileURLWithPath: CommandLine.arguments[index + 1])
-                guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-                      let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
-                      let width = info[kCGImagePropertyPixelWidth as String] as? Int,
-                      let height = info[kCGImagePropertyPixelHeight as String] as? Int,
-                      let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 1024] as CFDictionary) else {
-                    throw ShotError("Cannot open this capture.")
-                }
-                let preview = NSImage(cgImage: thumbnail, size: NSSize(width: width, height: height))
-                showResult(CaptureArtifact(url: url, kind: .image, width: width, height: height, hasAudio: false, preview: preview))
+                try openImage(url)
             } catch { presentError(error) }
+        }
+    }
+    private func openImage(_ url: URL) throws {
+        if let existing = results.first(where: { $0.artifact.url.standardizedFileURL == url.standardizedFileURL }) {
+            existing.window?.deminiaturize(nil)
+            existing.showWindow(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+              let width = info[kCGImagePropertyPixelWidth as String] as? Int,
+              let height = info[kCGImagePropertyPixelHeight as String] as? Int,
+              let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 1024] as CFDictionary) else {
+            throw ShotError("Cannot open this capture.")
+        }
+        let preview = NSImage(cgImage: thumbnail, size: NSSize(width: width, height: height))
+        showResult(CaptureArtifact(url: url, kind: .image, width: width, height: height, hasAudio: false, preview: preview))
+    }
+    @objc private func chooseImage() {
+        let panel = NSOpenPanel()
+        panel.title = "Open Screenshot"
+        panel.allowedContentTypes = [.png]
+        panel.directoryURL = CaptureFiles.root
+        panel.allowsMultipleSelection = false
+        NSApp.activate(ignoringOtherApps: true)
+        panel.begin { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            do { try self?.openImage(url) } catch { presentError(error) }
         }
     }
     private func item(_ title: String, _ action: Selector, symbol:String? = nil) -> NSMenuItem {
@@ -89,20 +130,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
     private func rebuildMenu() {
         let menu = NSMenu(); menu.autoenablesItems = false
-        let title = NSMenuItem(title: "EVB Shot", action: nil, keyEquivalent: ""); title.isEnabled = false; menu.addItem(title)
+        menu.addItem(.sectionHeader(title: "Capture"))
         for entry in [item("Capture Area…", #selector(captureArea),symbol:"viewfinder"), item("Capture Full Screen", #selector(captureFull),symbol:"display"), item("Capture Window…", #selector(captureWindow),symbol:"macwindow"), item("Scrolling Capture…", #selector(captureScrolling),symbol:"arrow.down.square")] {
             entry.isEnabled = !busy; menu.addItem(entry)
         }
         menu.addItem(.separator())
-        let record = item(recording?.isRecording == true ? "Stop Recording & Review" : "Record Screen / Audio…", #selector(showRecorder),symbol:recording?.isRecording == true ? "stop.circle" : "record.circle")
+        menu.addItem(.sectionHeader(title: "Record"))
+        let record = item(recording?.isRecording == true ? "Stop Recording & Review" : recording == nil ? "Record Screen…" : "Recording Options…", #selector(showRecorder),symbol:recording?.isRecording == true ? "stop.circle" : "record.circle")
         record.isEnabled = !busy || recording != nil; menu.addItem(record)
+        if recording == nil {
+            let audio = item("Record Audio…", #selector(showAudioRecorder), symbol: "waveform")
+            audio.isEnabled = !busy
+            menu.addItem(audio)
+        }
         menu.addItem(.separator())
+        menu.addItem(.sectionHeader(title: "Library"))
+        menu.addItem(item("Open Screenshot…", #selector(chooseImage), symbol: "photo"))
+        for (index, result) in results.enumerated().reversed() {
+            let entry = item("\(result.window?.title ?? "Draft") · \(index + 1)", #selector(reopenResult(_:)), symbol: "arrow.up.forward.app")
+            entry.representedObject = result
+            entry.toolTip = result.artifact.url.lastPathComponent
+            menu.addItem(entry)
+        }
         menu.addItem(item("Open Captures Folder", #selector(openCaptures),symbol:"folder"))
         menu.addItem(item("Open Drafts Folder", #selector(openDrafts),symbol:"tray.full"))
+        menu.addItem(.separator())
         menu.addItem(item("Settings…", #selector(showSettings),symbol:"gearshape"))
         menu.addItem(item("About EVB Shot", #selector(about),symbol:"info.circle"))
         let update = item(updates.updateAvailable ? "Update Available…" : "Check for Updates…",#selector(checkForUpdates),symbol:"arrow.triangle.2.circlepath")
         update.isEnabled = updates.canCheck; menu.addItem(update)
+        menu.addItem(.separator())
         let quit = item("Quit EVB Shot", #selector(quit),symbol:"power"); quit.isEnabled = !busy; menu.addItem(quit)
         statusItem.menu = menu
     }
@@ -158,7 +215,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
         }
     }
-    @objc private func showRecorder() {
+    @objc private func reopenResult(_ item: NSMenuItem) {
+        guard let result = item.representedObject as? ResultController else { return }
+        result.window?.deminiaturize(nil)
+        result.showWindow(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+    @objc private func showAudioRecorder() { openRecorder(audioOnly: true) }
+    @objc private func showRecorder() { openRecorder(audioOnly: false) }
+    private func openRecorder(audioOnly: Bool) {
         if let recording {
             if recording.isRecording { recording.stop() }
             else if !recording.hasActiveWork { recording.showWindow(nil) }
@@ -179,12 +244,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self?.statusItem.button?.imagePosition = .imageLeading
             self?.statusItem.button?.title = " " + time
         }
-        recording = controller; setBusy(true); updateActivationPolicy(); controller.beginSelection()
+        recording = controller; setBusy(true); updateActivationPolicy()
+        if audioOnly { controller.beginAudio() } else { controller.beginSelection() }
     }
     private func showResult(_ artifact: CaptureArtifact) {
         let result = ResultController(artifact); results.append(result)
-        result.onClose = { [weak self, weak result] in self?.results.removeAll { $0 === result }; self?.updateActivationPolicy() }
-        updateActivationPolicy()
+        result.onClose = { [weak self, weak result] in self?.results.removeAll { $0 === result }; self?.updateActivationPolicy(); self?.rebuildMenu() }
+        updateActivationPolicy(); rebuildMenu()
         if artifact.kind != .audio { result.showWindow(nil); NSApp.activate(ignoringOtherApps:true) }
         else { result.window?.orderFrontRegardless() }
     }

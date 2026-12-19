@@ -34,6 +34,7 @@ final class VideoCropView:NSView {
         let rect = viewRect(selection), shade = NSBezierPath(rect:bounds)
         shade.appendRect(rect); shade.windingRule = .evenOdd
         NSColor.black.withAlphaComponent(0.55).setFill(); shade.fill()
+        ShotUI.drawThirds(in: rect)
         let outline = NSBezierPath(rect:rect); outline.lineWidth = 1.5; NSColor.white.setStroke(); outline.stroke()
         for corner in corners(rect) {
             NSColor.white.setFill(); NSBezierPath(roundedRect:CGRect(x:corner.x-4,y:corner.y-4,width:8,height:8),xRadius:2,yRadius:2).fill()

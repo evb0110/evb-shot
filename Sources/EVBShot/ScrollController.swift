@@ -7,7 +7,7 @@ final class ScrollController: NSWindowController {
     private let onFinish: (CaptureArtifact) -> Void
     private let status = NSTextField(wrappingLabelWithString: "Preparing…")
     private let toggle = NSButton(title: "Pause", target: nil, action: nil)
-    private let finishButton = NSButton(title: "Done", target: nil, action: nil)
+    private let finishButton = PrimaryButton(title: "Done", target: nil, action: nil)
     private var sampling: Task<Void, Never>?
     private var feed: ScrollFrameFeed?
     private var progress = "Scroll down"
@@ -26,9 +26,7 @@ final class ScrollController: NSWindowController {
         window.collectionBehavior = [.fullScreenAuxiliary, .canJoinAllSpaces]
         window.isMovableByWindowBackground = true; window.isOpaque = false; window.backgroundColor = .clear
         super.init(window: window)
-        let material = NSVisualEffectView()
-        material.material = .hudWindow; material.state = .active
-        material.wantsLayer = true; material.layer?.cornerRadius = 12; material.layer?.masksToBounds = true
+        let material = ShotUI.panel()
         window.contentView = material
         status.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         status.maximumNumberOfLines = 2

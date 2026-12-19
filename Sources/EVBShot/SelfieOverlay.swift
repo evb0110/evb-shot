@@ -127,6 +127,10 @@ final class SelfiePreviewView:NSView {
         for offset in [CGFloat(5),9,13] { handle.move(to:CGPoint(x:bounds.maxX-offset,y:4)); handle.line(to:CGPoint(x:bounds.maxX-4,y:offset)) }
         NSColor.white.setStroke(); handle.lineWidth = 1.5; handle.stroke()
     }
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .openHand)
+        addCursorRect(CGRect(x: bounds.maxX - 22, y: bounds.minY, width: 22, height: 22), cursor: .crosshair)
+    }
     override func mouseDown(with event:NSEvent) {
         guard let window else { return }
         startPoint = window.convertPoint(toScreen:event.locationInWindow); startFrame = window.frame
