@@ -8,17 +8,25 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
+// Ignore sticky controls at the top of the new viewport and bottom of the old.
+// Keep at least half of even a short overlap for alignment.
+static int edge_rows(int h, int overlap) {
+    return h / 6 < overlap / 4 ? h / 6 : overlap / 4;
+}
+
 static double difference(const uint8_t *a, const uint8_t *b, int w, int h, int d) {
     int overlap = h - d, samples = 0;
     uint64_t sum = 0;
-    // Inner columns avoid window edges/scrollbars; rows cover the whole overlap.
+    // Inner columns avoid window edges/scrollbars; sample the scrolling interior.
     int margin = w > 8 ? 2 : 0;
     int columns = w - 2 * margin;
     int nx = columns < 37 ? columns : 37;
+    int edge = edge_rows(h, overlap);
+    overlap -= 2 * edge;
     int ny = overlap < 43 ? overlap : 43;
     if (nx < 1 || ny < 1) return 1.0;
     for (int j = 0; j < ny; j++) {
-        int y = ny == 1 ? 0 : j * (overlap - 1) / (ny - 1);
+        int y = edge + (ny == 1 ? 0 : j * (overlap - 1) / (ny - 1));
         for (int i = 0; i < nx; i++) {
             int x = margin + (nx == 1 ? 0 : i * (columns - 1) / (nx - 1));
             size_t ia = ((size_t)(y + d) * w + x) * 4;
@@ -33,14 +41,15 @@ static double difference(const uint8_t *a, const uint8_t *b, int w, int h, int d
 static double dense_difference(const uint8_t *a, const uint8_t *b, int w, int h, int d) {
     int margin = w > 8 ? 2 : 0;
     uint64_t sum = 0;
-    for (int y = 0; y < h - d; y++) {
+    int edge = edge_rows(h, h - d);
+    for (int y = edge; y < h - d - edge; y++) {
         for (int x = margin; x < w - margin; x++) {
             size_t ia = ((size_t)(y + d) * w + x) * 4;
             size_t ib = ((size_t)y * w + x) * 4;
             for (int c = 0; c < 3; c++) sum += abs((int)a[ia+c] - b[ib+c]);
         }
     }
-    return (double)sum / ((double)(h-d) * (w-2*margin) * 3 * 255);
+    return (double)sum / ((double)(h-d-2*edge) * (w-2*margin) * 3 * 255);
 }
 
 int evb_match_vertical(const uint8_t *a, const uint8_t *b, int w, int h,
@@ -57,7 +66,15 @@ int evb_match_vertical(const uint8_t *a, const uint8_t *b, int w, int h,
         scores[d] = difference(a, b, w, h, d); dense[d] = 2.0;
         if (scores[d] < score) { score = scores[d]; best = d; }
     }
-    if (score > 0.018) { *error = score; free(scores); free(dense); return 3; }
+    if (score > 0.018) {
+        free(scores); free(dense);
+        // If no translation fits, a hover effect or video noise can still
+        // leave the viewport stationary. Never commit pixels in this case.
+        if (stationary < 1.0 / 255 && dense_difference(a, b, w, h, 0) < 1.0 / 255) {
+            *shift = 0; *error = stationary; return 1;
+        }
+        *error = score; return 3;
+    }
     // Sparse matching locates candidates, but native pixel comparisons decide
     // between repeated lines. This preserves narrow line numbers near the edge.
     double tolerance = fmax(0.0005, score * 0.35), full_best = 2.0;

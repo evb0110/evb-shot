@@ -186,7 +186,10 @@ actor ImagePixelStore {
         try Task.checkCancellation()
         let region = rect.integral.intersection(CGRect(x: 0, y: 0, width: width, height: height))
         guard !region.isEmpty else { throw ShotError("Empty image viewport") }
-        let file = try FileHandle(forReadingFrom: prepare()); defer { try? file.close() }
+        return try Self.sample(raw: prepare(), width: width, region: region, maximum: maximum)
+    }
+    static func sample(raw: URL, width: Int, region: CGRect, maximum: CGSize) throws -> CGImage {
+        let file = try FileHandle(forReadingFrom: raw); defer { try? file.close() }
         let w = min(Int(region.width), max(1, Int(ceil(maximum.width)))), h = min(Int(region.height), max(1, Int(ceil(maximum.height))))
         var pixels = Data(count: w * h * 4)
         for row in 0..<h {

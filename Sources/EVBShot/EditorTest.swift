@@ -548,6 +548,9 @@ enum EditorTest {
             CGImage(width:frame.width,height:frame.height,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:frame.width*4,space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.premultipliedLast.rawValue),provider:CGDataProvider(data:frame.rgba as CFData)!,decode:nil,shouldInterpolate:false,intent:.defaultIntent)!
         }
         await scroll.receive(cgImage(firstFrame))
+        let initialPreview = scroll.preview.image
+        try SelfTest.check(initialPreview?.size == CGSize(width: 401, height: 512) && scroll.preview.window?.ignoresMouseEvents == true,
+                           "scroll preview displays the initial viewport and passes input through")
         var flash = firstFrame.rgba
         flash.withUnsafeMutableBytes { raw in
             let bytes = raw.bindMemory(to:UInt8.self)
@@ -556,10 +559,13 @@ enum EditorTest {
             } }
         }
         await scroll.receive(cgImage(try PixelFrame(width:401,height:512,rgba:flash)))
+        try SelfTest.check(scroll.preview.image === initialPreview, "rejected animation leaves preview intact")
         let afterFlash = await spool.dimensions()
         try SelfTest.check(!scroll.isPaused && afterFlash.1 == 512,"a click highlight or animated frame must not freeze scrolling capture or commit uncertain pixels")
         await scroll.receive(cgImage(try SelfTest.fixture(width:401,height:512,start:173)))
         let recovered = await spool.dimensions()
+        try SelfTest.check(scroll.preview.image?.size == CGSize(width: 401, height: 685), "preview grows with committed rows")
+        try await renderWindow(scroll.window!, name: "scroll-controls", folder: folder)
         let recoveredPixels = try Data(contentsOf:spool.rawURL)
         try SelfTest.check(!scroll.isPaused && recovered.1 == 685,"scrolling automatically continues when a valid overlapping frame arrives")
         let expectedPixels = try SelfTest.fixture(width:401,height:685,start:0).rgba

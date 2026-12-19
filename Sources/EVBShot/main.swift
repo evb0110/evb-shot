@@ -142,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func captureScrolling() {
         let targetApp = NSWorkspace.shared.frontmostApplication
         setBusy(true)
-        selector.select { [weak self] source in
+        selector.select(title: "Drag to select the scrolling content") { [weak self] source in
             guard let self else { return }
             guard let source else { self.setBusy(false); return }
             Task { [self] in

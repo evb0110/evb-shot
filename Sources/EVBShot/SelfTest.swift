@@ -73,6 +73,15 @@ enum SelfTest {
         let first = try fixture(width: 401, height: 512, start: 0)
         _ = try await stitch.append(first)
         _ = try await stitch.append(first)
+        var noise = first.rgba
+        for i in stride(from: 0, to: noise.count, by: 4) {
+            noise[i] ^= 1
+            noise[i + 1] ^= 1
+        }
+        let noisy = try PixelFrame(width: first.width, height: first.height, rgba: noise)
+        guard case .unchanged = try await stitch.append(noisy) else {
+            throw ShotError("Stationary noise must not add rows or request a scroll back")
+        }
         _ = try await stitch.append(fixture(width: 401, height: 512, start: 173))
         _ = try await stitch.append(fixture(width: 401, height: 512, start: 394))
         let size = await stitch.dimensions(); try check(size.0 == 401 && size.1 == 906, "stitch dimensions \(size)")
@@ -82,6 +91,24 @@ enum SelfTest {
         try expected.rgba.write(to: folder.appendingPathComponent("stitch-reference.rgba"))
         _ = try await stitch.finish()
         try await textStitch(folder: folder)
+        // Chat clients pin avatars and controls to the lower edge as messages scroll.
+        let chatFolder = folder.appendingPathComponent("chat")
+        try FileManager.default.createDirectory(at: chatFolder, withIntermediateDirectories: true)
+        let chat = try LongCapture(folder: chatFolder)
+        let footer = try fixture(width: 401, height: 40, start: 4000).rgba
+        func chatFrame(_ start: Int, height: Int = 512) throws -> PixelFrame {
+            var pixels = try fixture(width: 401, height: height, start: start).rgba
+            for y in 0..<40 {
+                let offset = (height - 40 + y) * 401 * 4
+                let src = y * 401 * 4
+                pixels.replaceSubrange(offset..<offset+48*4, with: footer[src..<src+48*4])
+            }
+            return try PixelFrame(width: 401, height: height, rgba: pixels)
+        }
+        for start in [0, 18, 44, 135, 305] { _ = try await chat.append(chatFrame(start)) }
+        let chatPixels = try Data(contentsOf: chat.rawURL)
+        let expectedChat = try chatFrame(0, height: 817)
+        try check(chatPixels == expectedChat.rgba, "pinned avatar appears once and does not obscure earlier rows")
         // The format limit, not a 16-bit texture or image-view limit, controls export.
         let tallRaw = folder.appendingPathComponent("tall.rgba")
         FileManager.default.createFile(atPath: tallRaw.path, contents: nil)

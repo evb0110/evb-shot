@@ -41,6 +41,7 @@ final class AreaSelector {
 private final class SelectionView: NSView {
     var finished: ((CGRect?) -> Void)?
     var prompt = "Drag to select the area to capture"
+    private let cancel = NSButton(title: "Cancel", target: nil, action: nil)
     private var anchor: CGPoint?
     private var rectangle: CGRect?
     override var acceptsFirstResponder: Bool { true }
@@ -48,7 +49,7 @@ private final class SelectionView: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelSelection))
+        cancel.target = self; cancel.action = #selector(cancelSelection)
         cancel.bezelStyle = .rounded
         cancel.frame = CGRect(x: frame.width / 2 - 40, y: frame.height - 100, width: 80, height: 30)
         addSubview(cancel)
@@ -62,24 +63,31 @@ private final class SelectionView: NSView {
         if let rectangle { mask.appendRect(rectangle); mask.windingRule = .evenOdd }
         mask.fill()
         if let rectangle {
-            NSColor.systemOrange.setStroke()
+            NSColor.white.setStroke()
             let border = NSBezierPath(rect: rectangle); border.lineWidth = 2; border.stroke()
             let text = "\(Int(rectangle.width)) × \(Int(rectangle.height)) points"
             text.draw(at: CGPoint(x: rectangle.minX + 8, y: rectangle.maxY + 8), withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold), .foregroundColor: NSColor.white])
         }
-        let title = prompt
-        title.draw(at: CGPoint(x: bounds.midX - 145, y: bounds.height - 55), withAttributes: [.font: NSFont.systemFont(ofSize: 18, weight: .semibold), .foregroundColor: NSColor.white])
+        guard rectangle == nil else { return }
+        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 15, weight: .semibold), .foregroundColor: NSColor.white]
+        let size = prompt.size(withAttributes: attributes)
+        let label = CGRect(x: bounds.midX - size.width / 2, y: bounds.height - 58, width: size.width, height: size.height)
+        NSColor.black.withAlphaComponent(0.75).setFill()
+        NSBezierPath(roundedRect: label.insetBy(dx: -16, dy: -8), xRadius: 18, yRadius: 18).fill()
+        prompt.draw(in: label, withAttributes: attributes)
     }
     override func mouseDown(with event: NSEvent) { anchor = convert(event.locationInWindow, from: nil) }
     override func mouseDragged(with event: NSEvent) {
         guard let anchor else { return }
         let p = convert(event.locationInWindow, from: nil)
+        cancel.isHidden = true
         rectangle = CGRect(x: min(p.x, anchor.x), y: min(p.y, anchor.y), width: abs(p.x - anchor.x), height: abs(p.y - anchor.y)).intersection(bounds)
         needsDisplay = true
     }
     override func mouseUp(with event: NSEvent) {
         mouseDragged(with: event)
         if let rectangle, rectangle.width >= 2, rectangle.height >= 2 { finished?(rectangle) }
+        else { rectangle = nil; cancel.isHidden = false; needsDisplay = true }
     }
 }
 

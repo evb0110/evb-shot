@@ -90,8 +90,14 @@ actor LongCapture {
         guard height <= Int(Int32.max) - newRows else {
             throw ShotError("This image reached the PNG format’s dimension limit. The original pixels remain in the capture spool.")
         }
-        let offset = (frame.height - newRows) * width * 4
-        try write(frame.rgba[offset...], committedLength: UInt64(width) * UInt64(height) * 4)
+        // Replace the old viewport's pinned lower edge with the newly revealed
+        // content. Every write includes at least the last sixth of the viewport,
+        // so previous always holds the exact suffix needed for rollback.
+        let overlap = frame.height - newRows
+        let replaceBytes = min(frame.height / 6, overlap / 4) * width * 4
+        let offset = overlap * width * 4 - replaceBytes
+        try write(frame.rgba[offset...], committedLength: UInt64(width) * UInt64(height) * 4,
+                  replacing: previous.rgba.suffix(replaceBytes))
         height += newRows
         self.previous = frame
         return .appended(newRows)
@@ -99,10 +105,23 @@ actor LongCapture {
 
     func dimensions() -> (Int, Int) { (width, height) }
 
-    private func write(_ bytes: Data, committedLength: UInt64) throws {
+    func thumbnail() throws -> CGImage {
+        let region = CGRect(x: 0, y: 0, width: width, height: height)
+        let scale = min(480 / region.width, 1200 / region.height)
+        return try ImagePixelStore.sample(raw: rawURL, width: width, region: region,
+                                          maximum: CGSize(width: region.width * scale, height: region.height * scale))
+    }
+
+    private func write(_ bytes: Data, committedLength: UInt64, replacing suffix: Data = Data()) throws {
+        let start = committedLength - UInt64(suffix.count)
+        try handle.seek(toOffset: start)
         do { try handle.write(contentsOf: bytes) }
         catch {
-            do { try handle.truncate(atOffset: committedLength); try handle.seek(toOffset: committedLength) }
+            do {
+                try handle.seek(toOffset: start)
+                try handle.write(contentsOf: suffix)
+                try handle.truncate(atOffset: committedLength)
+            }
             catch { writeFailure = ShotError("A disk write failed and the spool could not be restored. Free disk space before recovering the draft at \(rawURL.path).") }
             throw writeFailure ?? ShotError("The disk write failed. Previously captured pixels are intact. Free disk space, then resume or finish.")
         }
